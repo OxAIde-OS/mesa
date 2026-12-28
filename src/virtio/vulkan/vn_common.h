@@ -492,7 +492,7 @@ vn_object_get_id(const void *obj, VkObjectType type)
 static inline pid_t
 vn_gettid(void)
 {
-#ifdef ANDROID
+#if defined(ANDROID) || defined(__redox__)
    return gettid();
 #else
    return syscall(SYS_gettid);
