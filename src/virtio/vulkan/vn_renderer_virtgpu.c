@@ -121,6 +121,32 @@ struct virtgpu {
 #include "util/hash_table.h"
 #include "util/u_idalloc.h"
 
+#ifdef __redox__
+int redox_drm_driver_ioctl_v1(
+   int fd,
+   unsigned long driver,
+   unsigned long request,
+   void *args
+);
+
+static int
+virtgpu_ioctl(struct virtgpu *gpu, unsigned long request, void *args)
+{
+   // Based on libdrm's drmIoctl
+   int ret;
+   do {
+      ret = redox_drm_driver_ioctl_v1(gpu->fd, 2 /* REDOX_DRM_DRIVER_VIRTGPU */, request, args);
+   } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+   return ret;
+}
+#else
+static int
+virtgpu_ioctl(struct virtgpu *gpu, unsigned long request, void *args)
+{
+   return drmIoctl(gpu->fd, request, args);
+}
+#endif
+
 static struct {
    mtx_t mutex;
    struct hash_table *syncobjs;
@@ -167,7 +193,7 @@ sim_syncobj_create(struct virtgpu *gpu, bool signaled)
                       : 0),
          .ring_idx = 0, /* CPU ring */
       };
-      int ret = drmIoctl(gpu->fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &args);
+      int ret = virtgpu_ioctl(gpu, DRM_IOCTL_VIRTGPU_EXECBUFFER, &args);
       if (ret || args.fence_fd < 0) {
          _mesa_hash_table_destroy(sim.syncobjs, NULL);
          sim.syncobjs = NULL;
@@ -540,7 +566,7 @@ sim_submit(struct virtgpu *gpu, const struct vn_renderer_submit *submit)
          .ring_idx = (use_ring_idx ? batch->ring_idx : 0),
       };
 
-      ret = drmIoctl(gpu->fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &args);
+      ret = virtgpu_ioctl(gpu, DRM_IOCTL_VIRTGPU_EXECBUFFER, &args);
       if (ret) {
          vn_log(gpu->instance, "failed to execbuffer: %s", strerror(errno));
          break;
@@ -561,12 +587,6 @@ sim_submit(struct virtgpu *gpu, const struct vn_renderer_submit *submit)
 }
 
 #endif /* SIMULATE_SUBMIT */
-
-static int
-virtgpu_ioctl(struct virtgpu *gpu, unsigned long request, void *args)
-{
-   return drmIoctl(gpu->fd, request, args);
-}
 
 static uint64_t
 virtgpu_ioctl_getparam(struct virtgpu *gpu, uint64_t param)
@@ -671,7 +691,7 @@ virtgpu_ioctl_gem_close(struct virtgpu *gpu, uint32_t gem_handle)
       .handle = gem_handle,
    };
 
-   ASSERTED const int ret = virtgpu_ioctl(gpu, DRM_IOCTL_GEM_CLOSE, &args);
+   ASSERTED const int ret = drmIoctl(gpu->fd, DRM_IOCTL_GEM_CLOSE, &args);
    assert(!ret);
 }
 
@@ -685,7 +705,7 @@ virtgpu_ioctl_prime_handle_to_fd(struct virtgpu *gpu,
       .flags = DRM_CLOEXEC | (mappable ? DRM_RDWR : 0),
    };
 
-   const int ret = virtgpu_ioctl(gpu, DRM_IOCTL_PRIME_HANDLE_TO_FD, &args);
+   const int ret = drmIoctl(gpu->fd, DRM_IOCTL_PRIME_HANDLE_TO_FD, &args);
    return ret ? -1 : args.fd;
 }
 
@@ -696,7 +716,7 @@ virtgpu_ioctl_prime_fd_to_handle(struct virtgpu *gpu, int fd)
       .fd = fd,
    };
 
-   const int ret = virtgpu_ioctl(gpu, DRM_IOCTL_PRIME_FD_TO_HANDLE, &args);
+   const int ret = drmIoctl(gpu->fd, DRM_IOCTL_PRIME_FD_TO_HANDLE, &args);
    return ret ? 0 : args.handle;
 }
 
@@ -729,7 +749,7 @@ virtgpu_ioctl_syncobj_create(struct virtgpu *gpu, bool signaled)
       .flags = signaled ? DRM_SYNCOBJ_CREATE_SIGNALED : 0,
    };
 
-   const int ret = virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_CREATE, &args);
+   const int ret = drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_CREATE, &args);
    return ret ? 0 : args.handle;
 }
 
@@ -746,7 +766,7 @@ virtgpu_ioctl_syncobj_destroy(struct virtgpu *gpu, uint32_t syncobj_handle)
    };
 
    ASSERTED const int ret =
-      virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_DESTROY, &args);
+      drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_DESTROY, &args);
    assert(!ret);
 }
 
@@ -765,7 +785,7 @@ virtgpu_ioctl_syncobj_handle_to_fd(struct virtgpu *gpu,
          sync_file ? DRM_SYNCOBJ_HANDLE_TO_FD_FLAGS_EXPORT_SYNC_FILE : 0,
    };
 
-   int ret = virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &args);
+   int ret = drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD, &args);
    if (ret)
       return -1;
 
@@ -788,7 +808,7 @@ virtgpu_ioctl_syncobj_fd_to_handle(struct virtgpu *gpu,
       .fd = fd,
    };
 
-   int ret = virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &args);
+   int ret = drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE, &args);
    if (ret)
       return 0;
 
@@ -807,7 +827,7 @@ virtgpu_ioctl_syncobj_reset(struct virtgpu *gpu, uint32_t syncobj_handle)
       .count_handles = 1,
    };
 
-   return virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_RESET, &args);
+   return drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_RESET, &args);
 }
 
 static int
@@ -825,7 +845,7 @@ virtgpu_ioctl_syncobj_query(struct virtgpu *gpu,
       .count_handles = 1,
    };
 
-   return virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_QUERY, &args);
+   return drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_QUERY, &args);
 }
 
 static int
@@ -843,7 +863,7 @@ virtgpu_ioctl_syncobj_timeline_signal(struct virtgpu *gpu,
       .count_handles = 1,
    };
 
-   return virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &args);
+   return drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &args);
 }
 
 static int
@@ -881,7 +901,7 @@ virtgpu_ioctl_syncobj_timeline_wait(struct virtgpu *gpu,
       .flags = flags,
    };
 
-   const int ret = virtgpu_ioctl(gpu, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &args);
+   const int ret = drmIoctl(gpu->fd, DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, &args);
 
    free(syncobj_handles);
 

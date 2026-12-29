@@ -18,11 +18,30 @@
 
 #define SHMEM_SZ 0x4000
 
+#ifdef __redox__
+int redox_drm_driver_ioctl_v1(
+   int fd,
+   unsigned long driver,
+   unsigned long request,
+   void *args
+);
+
+#define virtgpu_ioctl(fd, name, args...) ({                          \
+      MESA_TRACE_SCOPE(#name);                                       \
+      /* Based on libdrm's drmIoctl */                               \
+      int ret;                                                       \
+      do {                                                           \
+         ret = redox_drm_driver_ioctl_v1((fd), 2 /* REDOX_DRM_DRIVER_VIRTGPU */, DRM_IOCTL_ ## name, (args)); \
+      } while (ret == -1 && (errno == EINTR || errno == EAGAIN));    \
+      ret;                                                           \
+   })
+#else
 #define virtgpu_ioctl(fd, name, args...) ({                          \
       MESA_TRACE_SCOPE(#name);                                       \
       int ret = drmIoctl((fd), DRM_IOCTL_ ## name, (args));          \
       ret;                                                           \
    })
+#endif
 
 struct virtgpu_device {
    struct vdrm_device base;
@@ -109,7 +128,8 @@ virtgpu_wait_fence(struct vdrm_device *vdev, uintptr_t fence)
 static void
 gem_close(struct virtgpu_device *vgdev, uint32_t handle)
 {
-   virtgpu_ioctl(vgdev->fd, GEM_CLOSE, &(struct drm_gem_close){
+   MESA_TRACE_SCOPE(GEM_CLOSE);
+   drmIoctl(vgdev->fd, DRM_IOCTL_GEM_CLOSE, &(struct drm_gem_close){
       .handle = handle,
    });
 }
