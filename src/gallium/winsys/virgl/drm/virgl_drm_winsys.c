@@ -60,6 +60,33 @@
 #define cache_entry_container_res(ptr) \
     (struct virgl_hw_res*)((char*)ptr - offsetof(struct virgl_hw_res, cache_entry))
 
+#ifdef __redox__
+int redox_drm_driver_ioctl_v1(
+   int fd,
+   unsigned long driver,
+   unsigned long request,
+   void *args
+);
+
+static int
+virtgpu_ioctl(int fd, unsigned long request, void *args)
+{
+   // Based on libdrm's drmIoctl
+   int ret;
+   do {
+      ret = redox_drm_driver_ioctl_v1(fd, 2 /* REDOX_DRM_DRIVER_VIRTGPU */, request, args);
+   } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+   return ret;
+}
+#else
+static int
+virtgpu_ioctl(int fd, unsigned long request, void *args)
+{
+   return drmIoctl(fd, request, args);
+}
+#endif
+
+
 static inline bool can_cache_resource(uint32_t bind)
 {
    return bind == VIRGL_BIND_CONSTANT_BUFFER ||
@@ -117,7 +144,7 @@ static bool virgl_drm_resource_is_busy(struct virgl_winsys *vws,
    waitcmd.handle = res->bo_handle;
    waitcmd.flags = VIRTGPU_WAIT_NOWAIT;
 
-   ret = drmIoctl(vdws->fd, DRM_IOCTL_VIRTGPU_WAIT, &waitcmd);
+   ret = virtgpu_ioctl(vdws->fd, DRM_IOCTL_VIRTGPU_WAIT, &waitcmd);
    if (ret && errno == EBUSY)
       return true;
 
@@ -226,7 +253,7 @@ virgl_drm_winsys_resource_create_blob(struct virgl_winsys *qws,
    drm_rc_blob.blob_flags = VIRTGPU_BLOB_FLAG_USE_MAPPABLE;
    drm_rc_blob.blob_id = (uint64_t) blob_id;
 
-   ret = drmIoctl(qdws->fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &drm_rc_blob);
+   ret = virtgpu_ioctl(qdws->fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE_BLOB, &drm_rc_blob);
    if (ret != 0) {
       FREE(res);
       return NULL;
@@ -293,7 +320,7 @@ virgl_drm_winsys_resource_create(struct virgl_winsys *qws,
    createcmd.stride = stride;
    createcmd.size = size;
 
-   ret = drmIoctl(qdws->fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &createcmd);
+   ret = virtgpu_ioctl(qdws->fd, DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &createcmd);
    if (ret != 0) {
       FREE(res);
       return NULL;
@@ -368,7 +395,7 @@ virgl_bo_transfer_put(struct virgl_winsys *vws,
    if (use_explicit_stride(res, level, box->depth))
       tohostcmd.stride = stride;
 
-   return drmIoctl(vdws->fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &tohostcmd);
+   return virtgpu_ioctl(vdws->fd, DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &tohostcmd);
 }
 
 static int
@@ -397,7 +424,7 @@ virgl_bo_transfer_get(struct virgl_winsys *vws,
    if (use_explicit_stride(res, level, box->depth))
       fromhostcmd.stride = stride;
 
-   return drmIoctl(vdws->fd, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &fromhostcmd);
+   return virtgpu_ioctl(vdws->fd, DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST, &fromhostcmd);
 }
 
 static struct virgl_hw_res *
@@ -558,7 +585,7 @@ virgl_drm_winsys_resource_create_handle(struct virgl_winsys *qws,
    memset(&info_arg, 0, sizeof(info_arg));
    info_arg.bo_handle = res->bo_handle;
 
-   if (drmIoctl(qdws->fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info_arg)) {
+   if (virtgpu_ioctl(qdws->fd, DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &info_arg)) {
       /* close */
       FREE(res);
       res = NULL;
@@ -629,7 +656,7 @@ virgl_drm_winsys_resource_set_type(struct virgl_winsys *qws,
    eb.num_bo_handles = 1;
    eb.bo_handles = (uintptr_t)&res->bo_handle;
 
-   ret = drmIoctl(qdws->fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb);
+   ret = virtgpu_ioctl(qdws->fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb);
    if (ret == -1)
       _debug_printf("failed to set resource type: %s", strerror(errno));
 
@@ -690,7 +717,7 @@ static void *virgl_drm_resource_map(struct virgl_winsys *qws,
 
    memset(&mmap_arg, 0, sizeof(mmap_arg));
    mmap_arg.handle = res->bo_handle;
-   if (drmIoctl(qdws->fd, DRM_IOCTL_VIRTGPU_MAP, &mmap_arg))
+   if (virtgpu_ioctl(qdws->fd, DRM_IOCTL_VIRTGPU_MAP, &mmap_arg))
       return NULL;
 
    ptr = os_mmap(0, res->size, PROT_READ|PROT_WRITE, MAP_SHARED,
@@ -716,7 +743,7 @@ static void virgl_drm_resource_wait(struct virgl_winsys *qws,
    memset(&waitcmd, 0, sizeof(waitcmd));
    waitcmd.handle = res->bo_handle;
 
-   ret = drmIoctl(qdws->fd, DRM_IOCTL_VIRTGPU_WAIT, &waitcmd);
+   ret = virtgpu_ioctl(qdws->fd, DRM_IOCTL_VIRTGPU_WAIT, &waitcmd);
    if (ret)
       _debug_printf("waiting got error - %d, slow gpu or hang?\n", errno);
 
@@ -980,7 +1007,7 @@ static int virgl_drm_winsys_submit_cmd(struct virgl_winsys *qws,
       assert(cbuf->in_fence_fd < 0);
    }
 
-   ret = drmIoctl(qdws->fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb);
+   ret = virtgpu_ioctl(qdws->fd, DRM_IOCTL_VIRTGPU_EXECBUFFER, &eb);
    if (ret == -1)
       _debug_printf("got error from kernel - expect bad rendering %d\n", errno);
    cbuf->base.cdw = 0;
@@ -1023,12 +1050,12 @@ static int virgl_drm_get_caps(struct virgl_winsys *vws,
    }
    args.addr = (unsigned long)&caps->caps;
 
-   ret = drmIoctl(vdws->fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &args);
+   ret = virtgpu_ioctl(vdws->fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &args);
    if (ret == -1 && errno == EINVAL) {
       /* Fallback to v1 */
       args.cap_set_id = 1;
       args.size = sizeof(struct virgl_caps_v1);
-      ret = drmIoctl(vdws->fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &args);
+      ret = virtgpu_ioctl(vdws->fd, DRM_IOCTL_VIRTGPU_GET_CAPS, &args);
       if (ret == -1)
           return ret;
    }
@@ -1198,7 +1225,7 @@ static int virgl_init_context(int drmFD)
    init.ctx_set_params = (unsigned long)(void *)&ctx_set_param;
    init.num_params = 1;
 
-   ret = drmIoctl(drmFD, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &init);
+   ret = virtgpu_ioctl(drmFD, DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &init);
    /*
     * EEXIST happens when a compositor does DUMB_CREATE before initializing
     * virgl.
@@ -1233,7 +1260,7 @@ virgl_drm_winsys_create(int drmFD)
       uint64_t value = 0;
       getparam.param = params[i].param;
       getparam.value = (uint64_t)(uintptr_t)&value;
-      ret = drmIoctl(drmFD, DRM_IOCTL_VIRTGPU_GETPARAM, &getparam);
+      ret = virtgpu_ioctl(drmFD, DRM_IOCTL_VIRTGPU_GETPARAM, &getparam);
       params[i].value = (ret == 0) ? value : 0;
    }
 
