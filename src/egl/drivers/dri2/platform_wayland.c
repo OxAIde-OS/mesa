@@ -53,6 +53,19 @@
 #include "wayland-drm-client-protocol.h"
 #include <wayland-client.h>
 #include <wayland-egl-backend.h>
+#ifdef __redox__
+#include <stdio.h>
+#include <unistd.h>
+#define SP3T(...) do { char _b[200]; int _n = snprintf(_b, sizeof _b, "SP3dbg: " __VA_ARGS__); if (_n > 0) (void)!write(2, _b, _n < (int)sizeof _b ? _n : (int)sizeof _b - 1); (void)!write(2, "\n", 1); } while (0)
+static inline int sp3_rt(struct wl_display *d, struct wl_event_queue *q, int line)
+{ SP3T("roundtrip_queue line %d begin", line); int r = wl_display_roundtrip_queue(d, q); SP3T("roundtrip_queue line %d -> %d", line, r); return r; }
+static inline int sp3_dq(struct wl_display *d, struct wl_event_queue *q, int line)
+{ SP3T("dispatch_queue line %d begin", line); int r = wl_display_dispatch_queue(d, q); SP3T("dispatch_queue line %d -> %d", line, r); return r; }
+#define wl_display_roundtrip_queue(d, q) sp3_rt(d, q, __LINE__)
+#define wl_display_dispatch_queue(d, q) sp3_dq(d, q, __LINE__)
+#else
+#define SP3T(...) do {} while (0)
+#endif
 
 /*
  * The index of entries in this table is used as a bitmask in
@@ -691,6 +704,7 @@ dri2_wl_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
    int visual_idx;
    const __DRIconfig *config;
 
+   SP3T("create_window_surface enter");
    if (!window) {
       _eglError(EGL_BAD_NATIVE_WINDOW, "dri2_create_surface");
       return NULL;
@@ -1044,6 +1058,7 @@ get_back_bo(struct dri2_egl_surface *dri2_surf)
       dri2_egl_display(dri2_surf->base.Resource.Display);
    int use_flags;
    int visual_idx;
+   SP3T("get_back_bo enter");
    unsigned int dri_image_format;
    unsigned int linear_dri_image_format;
 
@@ -1209,6 +1224,7 @@ get_back_bo(struct dri2_egl_surface *dri2_surf)
    if (dri2_surf->back->dri_image == NULL)
       return -1;
 
+   SP3T("get_back_bo done image=%p", (void *)dri2_surf->back->dri_image);
    dri2_surf->back->locked = true;
 
    return 0;
@@ -1389,6 +1405,7 @@ create_wl_buffer(struct dri2_egl_display *dri2_dpy,
 {
    struct wl_buffer *ret = NULL;
    EGLBoolean query;
+   SP3T("create_wl_buffer enter dmabuf=%p drm=%p", (void *)dri2_dpy->wl_dmabuf, (void *)dri2_dpy->wl_drm);
    int width, height, fourcc, num_planes;
    uint64_t modifier = DRM_FORMAT_MOD_INVALID;
    int mod_hi, mod_lo;
@@ -1460,8 +1477,10 @@ create_wl_buffer(struct dri2_egl_display *dri2_dpy,
             p_image = image;
          }
 
+         SP3T("create_wl_buffer plane %d export fd", i);
          query =
             dri2_dpy->image->queryImage(p_image, __DRI_IMAGE_ATTRIB_FD, &fd);
+         SP3T("create_wl_buffer plane %d fd=%d query=%d", i, fd, (int)query);
          query &= dri2_dpy->image->queryImage(
             p_image, __DRI_IMAGE_ATTRIB_STRIDE, &stride);
          query &= dri2_dpy->image->queryImage(
@@ -1484,8 +1503,10 @@ create_wl_buffer(struct dri2_egl_display *dri2_dpy,
       if (dri2_surf && dri2_surf->base.PresentOpaque)
          fourcc = dri2_wl_visuals[visual_idx].opaque_wl_drm_format;
 
+      SP3T("create_wl_buffer create_immed %dx%d fourcc %#x mod %#llx", width, height, fourcc, (unsigned long long)modifier);
       ret = zwp_linux_buffer_params_v1_create_immed(params, width, height,
                                                     fourcc, 0);
+      SP3T("create_wl_buffer create_immed -> %p", (void *)ret);
       zwp_linux_buffer_params_v1_destroy(params);
    } else if (dri2_dpy->wl_drm) {
       struct wl_drm *wl_drm =
@@ -1540,6 +1561,7 @@ dri2_wl_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *draw,
    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
    struct dri2_egl_surface *dri2_surf = dri2_egl_surface(draw);
 
+   SP3T("swap_buffers enter");
    if (!dri2_surf->wl_win)
       return _eglError(EGL_BAD_NATIVE_WINDOW, "dri2_swap_buffers");
 
@@ -1554,6 +1576,7 @@ dri2_wl_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *draw,
     *     and glthread causes troubles (see #7624 and #8136)
     */
    dri2_flush_drawable_for_swapbuffers(disp, draw);
+   SP3T("swap_buffers flushed");
    dri2_dpy->flush->invalidate(dri2_surf->dri_drawable);
 
    while (dri2_surf->throttle_callback != NULL)
@@ -1634,6 +1657,7 @@ dri2_wl_swap_buffers_with_damage(_EGLDisplay *disp, _EGLSurface *draw,
       }
    }
 
+   SP3T("swap_buffers commit");
    wl_surface_commit(dri2_surf->wl_surface_wrapper);
 
    /* If we're not waiting for a frame callback then we'll at least throttle
