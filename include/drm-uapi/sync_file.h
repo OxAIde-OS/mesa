@@ -21,7 +21,11 @@
 
 #include <stdint.h>
 #include <sys/types.h>
+#if defined(__redox__)
+#include <sys/ioctl.h>
+#else
 #include <sys/ioccom.h>
+#endif
 
 typedef int8_t   __s8;
 typedef uint8_t  __u8;
