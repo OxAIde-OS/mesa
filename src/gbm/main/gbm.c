@@ -130,7 +130,12 @@ gbm_create_device(int fd)
    struct gbm_device *gbm = NULL;
    struct stat buf;
 
+#ifdef __redox__
+   /* Redox: a DRM file is a scheme handle, fstat() does not report a character device */
+   if (fd < 0 || fstat(fd, &buf) < 0) {
+#else
    if (fd < 0 || fstat(fd, &buf) < 0 || !S_ISCHR(buf.st_mode)) {
+#endif
       errno = EINVAL;
       return NULL;
    }

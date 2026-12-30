@@ -65,6 +65,7 @@ struct gbm_dri_device {
 
    void *driver;
    char *driver_name; /* Name of the DRI module, without the _dri suffix */
+   int render_fd; /* Redox: render node used for the DRI screen when the gbm fd is a KMS-only file, or -1 */
    bool software; /* A software driver was loaded */
 
    __DRIscreen *screen;
@@ -126,6 +127,7 @@ struct gbm_dri_bo {
    /* Used for cursors and the swrast front BO */
    uint32_t handle, size;
    void *map;
+   uint32_t kms_handle; /* Redox: the image imported into the KMS file (PRIME), or 0 */
 };
 
 struct gbm_dri_surface {

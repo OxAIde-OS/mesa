@@ -38,6 +38,9 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <xf86drm.h>
 #include "drm-uapi/drm_fourcc.h"
 
@@ -286,6 +289,13 @@ dri_open_driver(struct gbm_dri_device *dri)
    return loader_open_driver(dri->driver_name, &dri->driver, search_path_vars);
 }
 
+/* Redox: the KMS (display) file does not do render ioctls; the DRI screen lives on the render node. */
+static int
+dri_screen_fd(struct gbm_dri_device *dri)
+{
+   return dri->render_fd >= 0 ? dri->render_fd : dri->base.v0.fd;
+}
+
 static int
 dri_screen_create_for_driver(struct gbm_dri_device *dri, char *driver_name)
 {
@@ -315,7 +325,7 @@ dri_screen_create_for_driver(struct gbm_dri_device *dri, char *driver_name)
 
    dri->driver_extensions = extensions;
    dri->loader_extensions = gbm_dri_screen_extensions;
-   dri->screen = dri->mesa->createNewScreen(0, swrast ? -1 : dri->base.v0.fd,
+   dri->screen = dri->mesa->createNewScreen(0, swrast ? -1 : dri_screen_fd(dri),
                                             dri->loader_extensions,
                                             dri->driver_extensions,
                                             &dri->driver_configs, dri);
@@ -352,7 +362,7 @@ dri_screen_create(struct gbm_dri_device *dri)
 {
    char *driver_name;
 
-   driver_name = loader_get_driver_for_fd(dri->base.v0.fd);
+   driver_name = loader_get_driver_for_fd(dri_screen_fd(dri));
    if (!driver_name)
       return -1;
 
@@ -633,6 +643,26 @@ gbm_dri_bo_get_handle_for_plane(struct gbm_bo *_bo, int plane)
       return ret;
    }
 
+   if (dri->render_fd >= 0 && plane == 0) {
+      /* Redox: GEM handles of the render node mean nothing on the KMS file: import the image there. */
+      if (bo->kms_handle == 0) {
+         int dmabuf = -1;
+         uint32_t h = 0;
+         if (!dri->image->queryImage(bo->image, __DRI_IMAGE_ATTRIB_FD, &dmabuf) || dmabuf < 0) {
+            errno = EINVAL;
+            return ret;
+         }
+         if (drmPrimeFDToHandle(dri->base.v0.fd, dmabuf, &h)) {
+            close(dmabuf);
+            return ret;
+         }
+         close(dmabuf);
+         bo->kms_handle = h;
+      }
+      ret.u32 = bo->kms_handle;
+      return ret;
+   }
+
    __DRIimage *image = dri->image->fromPlanar(bo->image, plane, NULL);
    if (image) {
       dri->image->queryImage(image, __DRI_IMAGE_ATTRIB_HANDLE, &ret.s32);
@@ -786,6 +816,11 @@ gbm_dri_bo_destroy(struct gbm_bo *_bo)
    struct drm_mode_destroy_dumb arg;
 
    if (bo->image != NULL) {
+      if (bo->kms_handle) {
+         /* Redox: the display file has no GEM_CLOSE; DESTROY_DUMB drops any handle of that file. */
+         struct drm_mode_destroy_dumb darg = { .handle = bo->kms_handle };
+         drmIoctl(dri->base.v0.fd, DRM_IOCTL_MODE_DESTROY_DUMB, &darg);
+      }
       dri->image->destroyImage(bo->image);
    } else {
       gbm_dri_bo_unmap_dumb(bo);
@@ -956,6 +991,13 @@ gbm_dri_bo_import(struct gbm_device *gbm,
    dri->image->queryImage(bo->image, __DRI_IMAGE_ATTRIB_HANDLE,
                           &bo->base.v0.handle.s32);
 
+   if (dri->render_fd >= 0) {
+      /* Redox: gbm_bo_get_handle() must give the handle on the KMS file (ADDFB2), not the render node's. */
+      union gbm_bo_handle kh = gbm_dri_bo_get_handle_for_plane(&bo->base, 0);
+      if (kh.s32 != -1)
+         bo->base.v0.handle = kh;
+   }
+
    return &bo->base;
 }
 
@@ -1049,6 +1091,12 @@ gbm_dri_bo_create(struct gbm_device *gbm,
       goto failed;
    }
 
+   if (dri->render_fd >= 0 && (usage & GBM_BO_USE_SCANOUT)) {
+      /* Redox: the display driver can only scan out linear buffers (ADDFB rejects tiled ones). */
+      usage |= GBM_BO_USE_LINEAR;
+      modifiers = NULL;
+   }
+
    if (usage & GBM_BO_USE_SCANOUT)
       dri_use |= __DRI_IMAGE_USE_SCANOUT;
    if (usage & GBM_BO_USE_CURSOR)
@@ -1081,6 +1129,13 @@ gbm_dri_bo_create(struct gbm_device *gbm,
                           &bo->base.v0.handle.s32);
    dri->image->queryImage(bo->image, __DRI_IMAGE_ATTRIB_STRIDE,
                           (int *) &bo->base.v0.stride);
+
+   if (dri->render_fd >= 0) {
+      /* Redox: gbm_bo_get_handle() must give the handle on the KMS file (ADDFB2), not the render node's. */
+      union gbm_bo_handle kh = gbm_dri_bo_get_handle_for_plane(&bo->base, 0);
+      if (kh.s32 != -1)
+         bo->base.v0.handle = kh;
+   }
 
    return &bo->base;
 
@@ -1237,6 +1292,8 @@ dri_destroy(struct gbm_device *gbm)
    dlclose(dri->driver);
    free(dri->driver_name);
 
+   if (dri->render_fd >= 0)
+      close(dri->render_fd);
    free(dri);
 }
 
@@ -1287,6 +1344,18 @@ dri_device_create(int fd, uint32_t gbm_backend_version)
 
    mtx_init(&dri->mutex, mtx_plain);
 
+   dri->render_fd = -1;
+#ifdef __redox__
+   {
+      /* A KMS-only file (the display file from the input scheme) cannot render: render on the render node. */
+      struct stat st;
+      if (fstat(fd, &st) == 0 &&
+          !(S_ISCHR(st.st_mode) && major(st.st_rdev) == 226 && minor(st.st_rdev) >= 128))
+         dri->render_fd = open("/dev/dri/renderD128", O_RDWR | O_CLOEXEC);
+      fprintf(stderr, "gbm(redox): fd %d -> render fd %d (errno %d)\n", fd, dri->render_fd, dri->render_fd < 0 ? errno : 0);
+   }
+#endif
+
    force_sw = debug_get_bool_option("GBM_ALWAYS_SOFTWARE", false);
    if (!force_sw) {
       ret = dri_screen_create(dri);
@@ -1302,6 +1371,8 @@ dri_device_create(int fd, uint32_t gbm_backend_version)
    return &dri->base;
 
 err_dri:
+   if (dri->render_fd >= 0)
+      close(dri->render_fd);
    free(dri);
 
    return NULL;
