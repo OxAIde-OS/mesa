@@ -622,6 +622,12 @@ dri2_add_config(_EGLDisplay *disp, const __DRIconfig *dri_config, int id,
 EGLBoolean
 dri2_add_pbuffer_configs_for_visuals(_EGLDisplay *disp)
 {
+   return dri2_add_pbuffer_configs_for_visuals_type(disp, EGL_PBUFFER_BIT);
+}
+
+EGLBoolean
+dri2_add_pbuffer_configs_for_visuals_type(_EGLDisplay *disp, EGLint surface_type)
+{
    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
    unsigned int format_count[ARRAY_SIZE(dri2_pbuffer_visuals)] = {0};
    unsigned int config_count = 0;
@@ -631,7 +637,7 @@ dri2_add_pbuffer_configs_for_visuals(_EGLDisplay *disp)
          struct dri2_egl_config *dri2_conf;
 
          dri2_conf = dri2_add_config(disp, dri2_dpy->driver_configs[i],
-                                     config_count + 1, EGL_PBUFFER_BIT, NULL,
+                                     config_count + 1, surface_type, NULL,
                                      dri2_pbuffer_visuals[j].rgba_shifts,
                                      dri2_pbuffer_visuals[j].rgba_sizes);
 

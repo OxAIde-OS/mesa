@@ -88,6 +88,14 @@
 #endif
 
 #include <assert.h>
+#ifdef __redox__
+#include <unistd.h>
+static void __attribute__((constructor)) sp3_egl_loaded(void)
+{
+   static const char m[] = "SP3 libEGL v4 loaded (surfaceless window surfaces)\n";
+   (void)!write(2, m, sizeof m - 1);
+}
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1044,10 +1052,25 @@ _eglCreateWindowSurfaceCommon(_EGLDisplay *disp, EGLConfig config,
    _EGLSurface *surf = NULL;
    EGLSurface ret;
 
+#ifdef __redox__
+   {
+      char b[160];
+      int n = snprintf(b, sizeof b, "SP3 libEGL v4: CreateWindowSurface native_window=%p config=%p disp=%p\n",
+                       native_window, (void *)config, (void *)disp);
+      if (n > 0)
+         (void)!write(2, b, n < (int)sizeof b ? n : (int)sizeof b - 1);
+   }
+   _eglLog(_EGL_WARNING, "SP3 eglCreateWindowSurface: platform %d native_window %p config %p (id %d, surface type %#x)",
+           disp ? (int)disp->Platform : -1, native_window, config,
+           conf ? (int)conf->ConfigID : -1, conf ? (unsigned)conf->SurfaceType : 0);
+#endif
    if (native_window == NULL)
       RETURN_EGL_ERROR(disp, EGL_BAD_NATIVE_WINDOW, EGL_NO_SURFACE);
 
-   if (disp && (disp->Platform == _EGL_PLATFORM_SURFACELESS ||
+   if (disp && (
+#ifndef __redox__ /* SP3: the Redox surfaceless platform has Orbital window surfaces */
+                disp->Platform == _EGL_PLATFORM_SURFACELESS ||
+#endif
                 disp->Platform == _EGL_PLATFORM_DEVICE)) {
       /* From the EGL_MESA_platform_surfaceless spec (v1):
        *

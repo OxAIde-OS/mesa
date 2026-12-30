@@ -333,6 +333,12 @@ struct dri2_egl_surface {
 #ifdef HAVE_REDOX_PLATFORM
    void *orb_window;
    void *orb_surface;
+   __DRIimage *redox_back; /* surfaceless GPU path: back buffer of a window surface */
+   /* B2: the window's buffers are dma-bufs Orbital imports (no CPU copy). */
+   __DRIimage *redox_slot[3];
+   bool redox_attached[3];
+   int redox_cur;
+   int redox_dmabuf; /* 0: not tried, 1: in use, -1: off (old Orbital, no GPU compositor, EGL_REDOX_DMABUF=0) */
 #endif
 
 #ifdef HAVE_X11_PLATFORM
@@ -525,6 +531,9 @@ dri2_add_config(_EGLDisplay *disp, const __DRIconfig *dri_config, int id,
 
 EGLBoolean
 dri2_add_pbuffer_configs_for_visuals(_EGLDisplay *disp);
+
+EGLBoolean
+dri2_add_pbuffer_configs_for_visuals_type(_EGLDisplay *disp, EGLint surface_type);
 
 _EGLImage *
 dri2_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
